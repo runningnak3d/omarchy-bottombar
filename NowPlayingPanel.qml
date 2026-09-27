@@ -60,20 +60,28 @@ PopupWindow {
 
     Timer {
         interval: 250
-        running: panel.visible && panel.activePlayer && panel.activePlayer.positionSupported
+        running: panel.visible && panel.activePlayer
         repeat: true
         onTriggered: {
+            // Try direct read every tick — more robust than signal-only
+            if (panel.activePlayer) {
+                const pos = panel.activePlayer.position
+                if (isFinite(pos) && pos >= 0) {
+                    panel.lastKnownPosition = pos
+                    panel.lastPositionTime = Date.now()
+                }
+            }
             if (panel.isPlaying) {
                 const elapsed = (Date.now() - panel.lastPositionTime) / 1000
-                panel.trackedPosition = panel.lastKnownPosition + elapsed * 1e6
+                panel.trackedPosition = panel.lastKnownPosition + elapsed
             } else {
                 panel.trackedPosition = panel.lastKnownPosition
             }
         }
     }
 
-    function formatTime(us) {
-        const s = Math.floor(us / 1e6)
+    function formatTime(sec) {
+        const s = Math.floor(sec)
         const m = Math.floor(s / 60)
         return m + ":" + (s % 60 < 10 ? "0" : "") + (s % 60)
     }
@@ -96,6 +104,15 @@ PopupWindow {
     function openPanel() {
         leaveTimer.stop()
         visible = true
+        // Initialize position immediately — don't wait for the first Timer tick
+        if (activePlayer) {
+            const pos = activePlayer.position
+            if (isFinite(pos) && pos >= 0) {
+                lastKnownPosition = pos
+                trackedPosition = pos
+                lastPositionTime = Date.now()
+            }
+        }
     }
 
     function closePanel(reason) {
@@ -339,30 +356,35 @@ PopupWindow {
                 }
             }
 
-            // Progress bar (elapsed / total) — always visible in hover panel
+            // Progress bar (elapsed / total) — hidden when player
+            // doesn't report length (e.g., Firefox Mpris)
             Column {
+                visible: panel.activePlayer && (panel.activePlayer.length || 0) > 0
                 width: parent.width
                 spacing: Style.space(3)
 
                 Rectangle {
+                    id: progressTrack
                     width: parent.width
                     height: Style.space(4)
                     radius: height / 2
                     color: Qt.darker(Color.muted, 1.3)
+                    clip: true
 
                     Rectangle {
-                        width: Math.max(0, Math.min(parent.width, parent.width * progressFraction))
-                        height: parent.height
-                        radius: parent.radius
+                        id: progressFill
+                        // Direct binding — no intermediate property
+                        readonly property real frac: {
+                            if (!panel.activePlayer) return 0
+                            const total = panel.activePlayer.length || 0
+                            if (total <= 0 || !isFinite(panel.trackedPosition)) return 0
+                            return Math.max(0, Math.min(1, panel.trackedPosition / total))
+                        }
+                        width: progressTrack.width * frac
+                        height: progressTrack.height
+                        radius: progressTrack.radius
                         color: Color.accent
-                    }
-
-                    // Interpolated progress (position + timer)
-                    property real progressFraction: {
-                        if (!panel.activePlayer || !panel.activePlayer.positionSupported) return 0
-                        const total = panel.activePlayer.length || 0
-                        if (total <= 0) return 0
-                        return panel.trackedPosition / total
+                        Behavior on width { NumberAnimation { duration: 200; easing.type: Easing.Linear } }
                     }
                 }
 
@@ -371,7 +393,8 @@ PopupWindow {
 
                     Text {
                         text: panel.activePlayer && panel.activePlayer.positionSupported
-                            ? formatTime(panel.trackedPosition / 1e6) : "0:00"
+                            && (panel.activePlayer.length || 0) > 0
+                            ? formatTime(panel.trackedPosition) : "—:—"
                         color: Qt.darker(Color.popups.text, 1.5)
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption
@@ -380,7 +403,7 @@ PopupWindow {
                     Text {
                         id: timeTotal
                         text: panel.activePlayer && panel.activePlayer.lengthSupported
-                            ? formatTime((panel.activePlayer.length || 0) / 1e6) : "0:00"
+                            ? formatTime(panel.activePlayer.length || 0) : "0:00"
                         color: Qt.darker(Color.popups.text, 1.5)
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption

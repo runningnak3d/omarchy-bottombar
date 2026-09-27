@@ -40,9 +40,71 @@ PopupWindow {
     property real lastKnownPosition: 0
     property real lastPositionTime: 0
 
-    readonly property int activeLine: lyricsService
-        ? lyricsService.activeLineIndex(lyricsService.currentLines, trackedPosition / 1e6)
+    // User-adjustable sync offset (seconds). Positive = highlight earlier,
+    // negative = highlight later. Persists per-track in the service's cache.
+    property real syncOffset: 0
+    onSyncOffsetChanged: {
+        if (lyricsService && activePlayer) {
+            lyricsService.setSyncOffset(
+                lyricsService.trackKey(activePlayer.trackArtist || "", activePlayer.trackTitle || "", activePlayer.trackAlbum || ""),
+                syncOffset)
+        }
+    }
+
+    // Raw line from binary search (no predictive snap)
+    readonly property int rawActiveLine: lyricsService
+        ? lyricsService.activeLineIndex(lyricsService.currentLines, trackedPosition + syncOffset)
         : -1
+
+    // Intro countdown: seconds until the first lyric (when before it)
+    readonly property real introRemaining: {
+        if (!lyricsService || !lyricsService.synced) return -1
+        if (lyricsService.currentLines.length === 0) return -1
+        if (rawActiveLine >= 0) return -1
+        const firstTime = lyricsService.currentLines[0].time
+        const rem = firstTime - (trackedPosition + syncOffset)
+        return rem > 0 ? rem : -1
+    }
+
+    // Gap countdown: seconds until the next lyric line (instrumental break)
+    readonly property real gapRemaining: {
+        if (!lyricsService || !lyricsService.synced) return 0
+        const lines = lyricsService.currentLines
+        if (lines.length === 0 || rawActiveLine < 0) return 0
+        for (let i = rawActiveLine + 1; i < lines.length; i++) {
+            if (lines[i].text.trim().length > 0) {
+                const rem = lines[i].time - (trackedPosition + syncOffset)
+                return rem > 0.1 ? rem : 0
+            }
+        }
+        return 0
+    }
+
+    // Next lyric text (for the gap countdown preview)
+    readonly property string gapNextText: {
+        if (!lyricsService || !lyricsService.synced) return ""
+        const lines = lyricsService.currentLines
+        if (rawActiveLine < 0) return ""
+        for (let i = rawActiveLine + 1; i < lines.length; i++) {
+            if (lines[i].text.trim().length > 0) return lines[i].text
+        }
+        return ""
+    }
+
+    // Latched predictive snap: fires once when gapRemaining < 0.3s,
+    // holds until raw position catches up. No oscillation.
+    property int snappedLine: -1
+
+    readonly property int activeLine: snappedLine >= 0 ? snappedLine : rawActiveLine
+
+    // Karaoke mode: show only the current/next lyric, not the full list
+    property bool karaokeMode: false
+
+    // Beat indicator: which "beat" (0-3) we're on during a gap
+    readonly property int beatIndex: {
+        if (gapRemaining <= 0) return -1
+        return Math.floor((trackedPosition + syncOffset) * 2) % 4  // ~120 BPM
+    }
 
     function openPanel(player, service) {
         activePlayer = player
@@ -58,6 +120,9 @@ PopupWindow {
 
         if (service && player) {
             service.fetch(player.trackArtist || "", player.trackTitle || "", player.trackAlbum || "")
+            // Restore per-track sync offset
+            syncOffset = service.getSyncOffset(
+                service.trackKey(player.trackArtist || "", player.trackTitle || "", player.trackAlbum || ""))
         }
     }
 
@@ -86,25 +151,55 @@ PopupWindow {
             }
         }
         function onTrackTitleChanged() {
+            panel.snappedLine = -1
             if (panel.lyricsService && panel.activePlayer) {
+                const key = panel.lyricsService.trackKey(
+                    panel.activePlayer.trackArtist || "",
+                    panel.activePlayer.trackTitle || "",
+                    panel.activePlayer.trackAlbum || "")
                 panel.lyricsService.fetch(
                     panel.activePlayer.trackArtist || "",
                     panel.activePlayer.trackTitle || "",
                     panel.activePlayer.trackAlbum || "")
+                panel.syncOffset = panel.lyricsService.getSyncOffset(key)
             }
         }
     }
 
     Timer {
         interval: 200
-        running: panel.visible && panel.activePlayer && panel.activePlayer.positionSupported
+        running: panel.visible && panel.activePlayer
         repeat: true
         onTriggered: {
+            if (panel.activePlayer) {
+                const pos = panel.activePlayer.position
+                // Only accept reads that differ from the last known value —
+                // stale D-Bus reads would reset interpolation and cause jitter
+                if (isFinite(pos) && pos >= 0 && Math.abs(pos - panel.lastKnownPosition) > 0.05) {
+                    panel.lastKnownPosition = pos
+                    panel.lastPositionTime = Date.now()
+                }
+            }
             if (panel.activePlayer && panel.activePlayer.isPlaying) {
                 const elapsed = (Date.now() - panel.lastPositionTime) / 1000
-                panel.trackedPosition = panel.lastKnownPosition + elapsed * 1e6
+                panel.trackedPosition = panel.lastKnownPosition + elapsed
             } else {
                 panel.trackedPosition = panel.lastKnownPosition
+            }
+
+            // Latched snap: fire once when countdown approaches zero
+            if (panel.snappedLine < 0 && panel.gapRemaining > 0 && panel.gapRemaining < 0.4) {
+                const lines = panel.lyricsService ? panel.lyricsService.currentLines : []
+                for (let i = panel.rawActiveLine + 1; i < lines.length; i++) {
+                    if (lines[i].text.trim().length > 0) {
+                        panel.snappedLine = i
+                        break
+                    }
+                }
+            }
+            // Release snap once raw position catches up (or seeked backwards)
+            if (panel.snappedLine >= 0 && panel.rawActiveLine >= panel.snappedLine) {
+                panel.snappedLine = -1
             }
         }
     }
@@ -200,7 +295,7 @@ PopupWindow {
             anchors.margins: Style.spacing.popupPadding + panel.outlineWidth
             spacing: Style.space(10)
 
-            // Header: song title + status
+            // Header: song title + status + mode toggle
             Row {
                 width: parent.width
                 spacing: Style.space(8)
@@ -212,7 +307,8 @@ PopupWindow {
                     font.pixelSize: Style.font.subtitle
                     font.bold: true
                     elide: Text.ElideRight
-                    width: parent.width - statusText.implicitWidth - Style.space(8)
+                    // Account for BOTH the status text and the toggle
+                    width: parent.width - statusText.implicitWidth - modeToggle.implicitWidth - Style.space(16)
                     textFormat: Text.PlainText
                 }
 
@@ -226,19 +322,125 @@ PopupWindow {
                     color: Qt.darker(Color.popups.text, 1.6)
                     font.family: Style.font.family
                     font.pixelSize: Style.font.caption
-                    anchors.baseline: parent.children[0].baseline
+                }
+
+                // Mode toggle
+                Text {
+                    id: modeToggle
+                    text: panel.karaokeMode ? "LYRICS" : "KARAOKE"
+                    color: panel.karaokeMode ? Color.accent : Qt.darker(Color.muted, 1.0)
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            panel.karaokeMode = !panel.karaokeMode
+                            console.log("KARAOKE mode:", panel.karaokeMode)
+                        }
+                    }
                 }
             }
 
-            // Lyrics content
+            // Intro countdown: "First verse in X.Xs" before the first lyric
+            Column {
+                width: parent.width
+                spacing: Style.space(4)
+                visible: panel.introRemaining > 0
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: {
+                        const lines = panel.lyricsService ? panel.lyricsService.currentLines : []
+                        return lines.length > 0 ? lines[0].text : ""
+                    }
+                    color: Qt.darker(Color.accent, 1.3)
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.italic: true
+                    opacity: 0.7
+                    elide: Text.ElideRight
+                    width: parent.width - Style.space(24)
+                    horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
+                }
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "♪ " + panel.introRemaining.toFixed(1) + "s"
+                    color: Color.accent
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.title
+                    font.bold: true
+                    opacity: 0.8
+                }
+
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: Style.space(40)
+                    height: Style.space(2)
+                    radius: height / 2
+                    color: Qt.darker(Color.accent, 1.5)
+                    opacity: 0.4
+                }
+            }
+
+            // Content area: karaoke OR lyrics list, never both
             Item {
                 width: parent.width
-                height: parent.height - headerCol.implicitHeight - progressCol.implicitHeight - Style.space(20)
+                height: parent.height - headerCol.implicitHeight - progressCol.implicitHeight - syncRow.implicitHeight - Style.space(30)
                 clip: true
+
+                // Karaoke mode: single large lyric, centered
+                Column {
+                    visible: panel.karaokeMode && panel.lyricsService && panel.lyricsService.synced
+                    anchors.fill: parent
+                    spacing: Style.space(12)
+
+                    // Vertical centering spacer
+                    Item { width: 1; height: Math.max(0, (parent.height - karaokeText.implicitHeight - karaokeHint.implicitHeight - Style.space(24)) / 2) }
+
+                    Text {
+                        id: karaokeText
+                        text: {
+                            const lines = panel.lyricsService ? panel.lyricsService.currentLines : []
+                            if (panel.activeLine >= 0 && panel.activeLine < lines.length) {
+                                const t = lines[panel.activeLine].text
+                                if (t.trim().length > 0) return t
+                            }
+                            if (panel.gapNextText !== "") return panel.gapNextText
+                            return lines.length > 0 ? lines[0].text : ""
+                        }
+                        color: Color.accent
+                        font.family: Style.font.family
+                        font.pixelSize: Math.round(Style.space(16))
+                        font.bold: true
+                        wrapMode: Text.WordWrap
+                        width: parent.width - Style.space(32)
+                        horizontalAlignment: Text.AlignHCenter
+                        textFormat: Text.PlainText
+                    }
+
+                    Text {
+                        id: karaokeHint
+                        visible: panel.gapRemaining > 0
+                        text: "in " + panel.gapRemaining.toFixed(1) + "s"
+                        color: Qt.darker(Color.popups.text, 1.5)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        anchors.horizontalCenter: parent.horizontalCenter
+                    }
+                }
+
+                // Lyrics list mode (inside the shared content area)
+                // No separate Item wrapper — ListView fills the shared space
 
                 // Synced lyrics: scrollable list with highlighting
                 ListView {
                     id: lyricsView
+                    visible: !panel.karaokeMode
                     anchors.fill: parent
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
@@ -249,14 +451,72 @@ PopupWindow {
 
                     delegate: Rectangle {
                         width: lyricsView.width
-                        height: lyricText.implicitHeight + Style.space(6)
+                        height: modelData.text.trim().length === 0 && index === panel.activeLine
+                            ? countdownRow.implicitHeight + Style.space(8)
+                            : lyricText.implicitHeight + Style.space(6)
                         color: mouseArea.containsMouse
                             ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.06)
                             : "transparent"
                         radius: Style.cornerRadius > 0 ? Style.space(4) : 0
 
+                        // Countdown for instrumental gaps (empty LRC lines)
+                        // Shows "♪ [next lyric] — X.Xs" when active
+                        Column {
+                            id: countdownRow
+                            visible: modelData.text.trim().length === 0 && index === panel.activeLine
+                            anchors.centerIn: parent
+                            spacing: Style.space(2)
+
+                            // Next lyric text (dimmed preview)
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: {
+                                    const lines = panel.lyricsService ? panel.lyricsService.currentLines : []
+                                    for (let i = index + 1; i < lines.length; i++) {
+                                        if (lines[i].text.trim().length > 0) return lines[i].text
+                                    }
+                                    return ""
+                                }
+                                color: Qt.darker(Color.accent, 1.3)
+                                font.family: Style.font.family
+                                font.pixelSize: Style.font.body
+                                font.italic: true
+                                opacity: 0.7
+                                elide: Text.ElideRight
+                                width: lyricsView.width - Style.space(24)
+                                horizontalAlignment: Text.AlignHCenter
+                                textFormat: Text.PlainText
+                                visible: text !== ""
+                            }
+
+                            // Seconds countdown
+                            Text {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: {
+                                    const lines = panel.lyricsService ? panel.lyricsService.currentLines : []
+                                    for (let i = index + 1; i < lines.length; i++) {
+                                        if (lines[i].text.trim().length > 0) {
+                                            const remaining = lines[i].time - (panel.trackedPosition + panel.syncOffset)
+                                            if (remaining > 0 && isFinite(remaining)) {
+                                                return "♪ " + remaining.toFixed(1) + "s"
+                                            }
+                                            return "♪"
+                                        }
+                                    }
+                                    return "♪"
+                                }
+                                color: Color.accent
+                                font.family: Style.font.family
+                                font.pixelSize: Style.font.subtitle
+                                font.bold: true
+                                opacity: 0.8
+                            }
+                        }
+
+                        // Normal lyric line
                         Text {
                             id: lyricText
+                            visible: modelData.text.trim().length > 0
                             text: modelData.text
                             color: index === panel.activeLine
                                 ? Color.accent
@@ -288,7 +548,7 @@ PopupWindow {
                             onClicked: {
                                 if (panel.activePlayer && panel.activePlayer.canSeek &&
                                     panel.lyricsService && panel.lyricsService.synced) {
-                                    const target = modelData.time * 1e6
+                                    const target = modelData.time
                                     const current = panel.trackedPosition
                                     const offset = target - current
                                     if (isFinite(offset)) panel.activePlayer.seek(offset)
@@ -306,7 +566,7 @@ PopupWindow {
                 // Plain lyrics (no timestamps): static text
                 ScrollView {
                     anchors.fill: parent
-                    visible: panel.lyricsService && !panel.lyricsService.synced &&
+                    visible: !panel.karaokeMode && panel.lyricsService && !panel.lyricsService.synced &&
                              !panel.lyricsService.loading && !panel.lyricsService.notFound &&
                              panel.lyricsService.plainText.length > 0
 
@@ -326,7 +586,7 @@ PopupWindow {
                 Column {
                     anchors.centerIn: parent
                     spacing: Style.space(6)
-                    visible: panel.lyricsService &&
+                    visible: !panel.karaokeMode && panel.lyricsService &&
                         (panel.lyricsService.loading || panel.lyricsService.notFound ||
                          (!panel.lyricsService.synced && panel.lyricsService.plainText.length === 0))
 
@@ -352,9 +612,138 @@ PopupWindow {
                 }
             }
 
-            // Progress bar at the bottom
+            // Gap countdown: "next verse" indicator during instrumental breaks
+            Column {
+                width: parent.width
+                spacing: Style.space(4)
+                visible: panel.gapRemaining > 0 && panel.introRemaining <= 0
+
+                // Beat dots: 4 pulsing circles cycling at ~120 BPM
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: Style.space(6)
+
+                    Repeater {
+                        model: 4
+                        delegate: Rectangle {
+                            width: Style.space(6)
+                            height: width
+                            radius: width / 2
+                            color: index === panel.beatIndex
+                                ? Color.accent
+                                : Qt.darker(Color.muted, 1.3)
+                            opacity: index === panel.beatIndex ? 1.0 : 0.3
+
+                            Behavior on color { ColorAnimation { duration: 100 } }
+                            Behavior on opacity { NumberAnimation { duration: 100 } }
+                        }
+                    }
+                }
+
+                // Next lyric preview (dimmed)
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: panel.gapNextText
+                    color: Qt.darker(Color.accent, 1.3)
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.italic: true
+                    opacity: 0.7
+                    elide: Text.ElideRight
+                    width: parent.width - Style.space(24)
+                    horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
+                    visible: panel.gapNextText !== ""
+                }
+
+                // Seconds countdown
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "♪ " + panel.gapRemaining.toFixed(1) + "s"
+                    color: Color.accent
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.subtitle
+                    font.bold: true
+                    opacity: 0.8
+                }
+            }
+
+            // Sync offset: nudge lyric timing with +/- (0.5s per click)
+            Row {
+                id: syncRow
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: Style.space(6)
+                visible: panel.lyricsService && panel.lyricsService.synced
+
+                Text {
+                    text: "sync"
+                    color: Qt.darker(Color.popups.text, 1.6)
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    anchors.baseline: syncMinus.baseline
+                }
+
+                Text {
+                    id: syncMinus
+                    text: "−"
+                    color: Color.popups.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.subtitle
+                    font.bold: true
+                    topPadding: Style.space(2)
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: panel.syncOffset -= 0.5
+                    }
+                }
+
+                Text {
+                    text: (panel.syncOffset >= 0 ? "+" : "") + panel.syncOffset.toFixed(1) + "s"
+                    color: panel.syncOffset === 0 ? Qt.darker(Color.popups.text, 1.6) : Color.popups.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    anchors.baseline: syncMinus.baseline
+                }
+
+                Text {
+                    id: syncPlus
+                    text: "+"
+                    color: Color.popups.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.subtitle
+                    font.bold: true
+                    topPadding: Style.space(2)
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: panel.syncOffset += 0.5
+                    }
+                }
+
+                Text {
+                    text: "reset"
+                    color: Qt.darker(Color.muted, 1.2)
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    anchors.baseline: syncMinus.baseline
+                    visible: panel.syncOffset !== 0
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: panel.syncOffset = 0
+                    }
+                }
+            }
+
+            // Progress bar at the bottom — hidden when player doesn't
+            // report length (e.g., Firefox Mpris)
             Column {
                 id: progressCol
+                visible: panel.activePlayer && (panel.activePlayer.length || 0) > 0
                 width: parent.width
                 spacing: Style.space(3)
 
@@ -365,25 +754,32 @@ PopupWindow {
                     color: Qt.darker(Color.muted, 1.3)
 
                     Rectangle {
-                        width: Math.max(0, Math.min(parent.width,
-                            parent.width * (panel.activePlayer && panel.activePlayer.length > 0
-                                ? panel.trackedPosition / panel.activePlayer.length : 0)))
+                        readonly property real frac: {
+                            if (!panel.activePlayer) return 0
+                            const total = panel.activePlayer.length || 0
+                            if (total <= 0 || !isFinite(panel.trackedPosition)) return 0
+                            return Math.max(0, Math.min(1, panel.trackedPosition / total))
+                        }
+                        width: parent.width * frac
                         height: parent.height
                         radius: parent.radius
                         color: Color.accent
                     }
                 }
 
-                Row {
+                Item {
                     width: parent.width
+                    height: elapsedLabel.implicitHeight
                     Text {
-                        text: panel.lyricsService ? panel.lyricsService.formatTime(panel.trackedPosition / 1e6) : "0:00"
+                        id: elapsedLabel
+                        text: (panel.lyricsService && panel.lyricsService.formatTime) ? panel.lyricsService.formatTime(panel.trackedPosition) : "0:00"
                         color: Qt.darker(Color.popups.text, 1.5)
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption
+                        anchors.left: parent.left
                     }
                     Text {
-                        text: panel.activePlayer ? panel.lyricsService.formatTime((panel.activePlayer.length || 0) / 1e6) : "0:00"
+                        text: (panel.lyricsService && panel.lyricsService.formatTime && panel.activePlayer) ? panel.lyricsService.formatTime(panel.activePlayer.length || 0) : "0:00"
                         color: Qt.darker(Color.popups.text, 1.5)
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption

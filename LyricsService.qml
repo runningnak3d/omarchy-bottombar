@@ -8,6 +8,9 @@ QtObject {
 
     // Cache: key "artist|title|album" -> parsed result
     property var cache: ({})
+    
+    // Per-track sync offsets (seconds), keyed the same as the lyrics cache
+    property var offsetCache: ({})
 
     // Current fetch state
     property string currentKey: ""
@@ -23,6 +26,68 @@ QtObject {
 
     function trackKey(artist, title, album) {
         return (artist || "") + "|" + (title || "") + "|" + (album || "")
+    }
+
+    function getSyncOffset(key) {
+        return offsetCache[key] !== undefined ? offsetCache[key] : 0
+    }
+
+    function setSyncOffset(key, value) {
+        if (isFinite(value)) {
+            offsetCache[key] = value
+        }
+    }
+
+    // Clean Firefox/Chrome-style titles: "Artist - Track" -> "Track"
+    function cleanTitle(artist, title) {
+        let t = (title || "").trim()
+        if (artist && t.toLowerCase().startsWith(artist.toLowerCase() + " - ")) {
+            t = t.substring(artist.length + 3).trim()
+        }
+        return t
+    }
+
+    // Extract artist from a title like "Miley Cyrus - Edge of Midnight"
+    // when the MPRIS artist is a YouTube channel name
+    function extractArtistFromTitle(title) {
+        const m = (title || "").match(/^(.+?)\s+-\s+(.+)$/)
+        return m ? m[1].trim() : ""
+    }
+
+    // Strip "feat. ..." suffix for better LRCLIB matching
+    function stripFeat(title) {
+        return (title || "").replace(/\s*feat\.?\s+.*$/i, "").trim()
+    }
+
+    // Strip YouTube suffixes: "(Official Video)", "[HD]", "(Lyrics)", etc.
+    function stripYouTubeSuffixes(title) {
+        let t = (title || "").trim()
+        let changed = true
+        while (changed) {
+            changed = false
+            const m = t.match(/[\s]*[\(\[][^)\]]*(?:video|lyric|audio|official|HD|4K|MV|remaster|visualizer|live|remix|edit|acoustic|version|anniversary|remastered|expanded|deluxe|special|collector|edition)[^)\]]*[\)\]]\s*$/i)
+            if (m) {
+                t = t.substring(0, m.index).trim()
+                changed = true
+            }
+        }
+        return t
+    }
+
+    // Nuclear option: strip ALL trailing bracketed/parenthetical groups.
+    // YouTube annotations are almost never part of the actual song title.
+    function stripAllTrailingBrackets(title) {
+        let t = (title || "").trim()
+        let changed = true
+        while (changed) {
+            changed = false
+            const m = t.match(/[\s]*[\(\[][^)\]]*[\)\]]\s*$/)
+            if (m && m.index > 0) {
+                t = t.substring(0, m.index).trim()
+                changed = true
+            }
+        }
+        return t
     }
 
     function fetch(artist, title, album) {
@@ -45,6 +110,39 @@ QtObject {
         plainText = ""
         synced = false
 
+        const cleanT = cleanTitle(artist, title)
+        const pass1Title = stripYouTubeSuffixes(stripFeat(cleanT))
+        console.log("LYRICS pass 1: artist=" + JSON.stringify(artist) + " title=" + JSON.stringify(pass1Title))
+
+        fetchFromLrclib(artist, pass1Title, album, key, function() {
+            // Pass 2: extract real artist from title (YouTube channel-name issue)
+            const embeddedArtist = extractArtistFromTitle(title)
+            if (embeddedArtist && embeddedArtist.toLowerCase() !== (artist || "").toLowerCase()) {
+                const cleanT2 = cleanTitle(embeddedArtist, title)
+                const pass2Title = stripYouTubeSuffixes(stripFeat(cleanT2))
+                console.log("LYRICS pass 2: artist=" + JSON.stringify(embeddedArtist) + " title=" + JSON.stringify(pass2Title))
+                fetchFromLrclib(embeddedArtist, pass2Title, album, key, function() {
+                    tryNuclear()
+                })
+            } else {
+                tryNuclear()
+            }
+        })
+
+        function tryNuclear() {
+            // Pass 3: strip ALL trailing brackets (catches [45th Anniversary] etc.)
+            const nuclearTitle = stripAllTrailingBrackets(stripFeat(cleanT))
+            if (nuclearTitle !== pass1Title && nuclearTitle.length > 0) {
+                console.log("LYRICS pass 3 (nuclear): artist=" + JSON.stringify(artist) + " title=" + JSON.stringify(nuclearTitle))
+                fetchFromLrclib(artist, nuclearTitle, album, key, null)
+            } else {
+                notFound = true
+                fetchFailed("Not found")
+            }
+        }
+    }
+
+    function fetchFromLrclib(artist, title, album, cacheKey, onFailure) {
         const url = "https://lrclib.net/api/get" +
             "?artist_name=" + encodeURIComponent(artist || "") +
             "&track_name=" + encodeURIComponent(title || "") +
@@ -65,17 +163,17 @@ QtObject {
                         synced: !!(data.syncedLyrics && data.syncedLyrics.length > 0),
                         instrumental: !!data.instrumental
                     }
-                    cache[key] = result
+                    cache[cacheKey] = result
                     applyResult(result)
                     lyricsReady()
                 } catch (e) {
                     errorMessage = "Parse error: " + e
                     fetchFailed(errorMessage)
                 }
-            } else if (xhr.status === 404) {
-                notFound = true
-                fetchFailed("Not found")
+            } else if (onFailure) {
+                onFailure(false)
             } else {
+                notFound = true
                 errorMessage = "HTTP " + xhr.status
                 fetchFailed(errorMessage)
             }
