@@ -8,4 +8,6 @@ cp -f "$HOME/.config/omarchy/plugins/swango.vu/VuOutlineBorder.qml" VuOutlineBor
 cp -f "$HOME/.config/omarchy/plugins/swango.cava/CavaOptionsMenu.qml" CavaOptionsMenu.qml
 cp -f "$HOME/.config/omarchy/plugins/swango.cava/CavaOutlineBorder.qml" CavaOutlineBorder.qml
 cp -f "$HOME/.config/omarchy/plugins/swango.cava/NowPlayingPanel.qml" NowPlayingPanel.qml
+cp -f "$HOME/.config/omarchy/plugins/swango.cava/LyricsService.qml" LyricsService.qml
+cp -f "$HOME/.config/omarchy/plugins/swango.cava/LyricsPanel.qml" LyricsPanel.qml
 exec qs -c bottombar

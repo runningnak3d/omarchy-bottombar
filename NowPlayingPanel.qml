@@ -34,6 +34,50 @@ PopupWindow {
     readonly property string artUrl: activePlayer && activePlayer.trackArtUrl ? activePlayer.trackArtUrl : ""
     readonly property bool isPlaying: activePlayer ? activePlayer.isPlaying : false
 
+    // Interpolated playback position (µs) — Mpris updates ~1s via signal,
+    // we smooth it for the progress bar
+    property real trackedPosition: 0
+    property real lastKnownPosition: 0
+    property real lastPositionTime: 0
+
+    onActivePlayerChanged: {
+        if (activePlayer && activePlayer.positionSupported) {
+            lastKnownPosition = activePlayer.position || 0
+            trackedPosition = lastKnownPosition
+            lastPositionTime = Date.now()
+        }
+    }
+
+    Connections {
+        target: panel.activePlayer
+        function onPositionChanged() {
+            if (panel.activePlayer && panel.activePlayer.positionSupported) {
+                panel.lastKnownPosition = panel.activePlayer.position || 0
+                panel.lastPositionTime = Date.now()
+            }
+        }
+    }
+
+    Timer {
+        interval: 250
+        running: panel.visible && panel.activePlayer && panel.activePlayer.positionSupported
+        repeat: true
+        onTriggered: {
+            if (panel.isPlaying) {
+                const elapsed = (Date.now() - panel.lastPositionTime) / 1000
+                panel.trackedPosition = panel.lastKnownPosition + elapsed * 1e6
+            } else {
+                panel.trackedPosition = panel.lastKnownPosition
+            }
+        }
+    }
+
+    function formatTime(us) {
+        const s = Math.floor(us / 1e6)
+        const m = Math.floor(s / 60)
+        return m + ":" + (s % 60 < 10 ? "0" : "") + (s % 60)
+    }
+
     // Hyprland outline (same as options menu)
     property real outlineWidth: 2
     property var outlineColors: ["#ee26a269", "#ee2ec27e"]
@@ -45,6 +89,9 @@ PopupWindow {
     color: "transparent"
 
     property bool pointerEntered: false
+
+    // Shared lyrics service
+    property var lyricsService: LyricsService {}
 
     function openPanel() {
         leaveTimer.stop()
@@ -183,6 +230,16 @@ PopupWindow {
                     color: Color.muted
                     clip: true
 
+                    // Click cover art -> lyrics panel
+                    signal clicked()
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            lyricsPanel.openPanel(panel.activePlayer, panel.lyricsService)
+                        }
+                    }
+
                     Image {
                         anchors.fill: parent
                         anchors.margins: Style.space(2)
@@ -209,15 +266,53 @@ PopupWindow {
                     spacing: Style.space(2)
                     anchors.verticalCenter: parent.verticalCenter
 
-                    Text {
-                        text: panel.title || "Nothing playing"
-                        color: Color.popups.text
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.subtitle
-                        font.bold: true
-                        elide: Text.ElideRight
+                    // Title: scrolls horizontally when it overflows
+                    Item {
                         width: parent.width
-                        textFormat: Text.PlainText
+                        height: titleText.implicitHeight
+                        clip: true
+
+                        Text {
+                            id: titleText
+                            text: (panel.title || "Nothing playing") + (needsScroll ? "    " : "")
+                            color: Color.popups.text
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.subtitle
+                            font.bold: true
+                            textFormat: Text.PlainText
+                            x: 0
+
+                            readonly property bool needsScroll: implicitWidth > parent.width
+                            readonly property real scrollRange: needsScroll ? implicitWidth - parent.width : 0
+                            readonly property int scrollDuration: Math.max(4000, scrollRange * 45)
+
+                            onTextChanged: {
+                                titleScroll.stop()
+                                titleScroll.restart()
+                            }
+                        }
+
+                        SequentialAnimation {
+                            id: titleScroll
+                            running: titleText.needsScroll
+                            loops: Animation.Infinite
+
+                            // Snap back to the start position first, THEN
+                            // pause while the title is visible at x=0
+                            PropertyAction {
+                                target: titleText
+                                property: "x"
+                                value: 0
+                            }
+                            PauseAnimation { duration: 2325 }
+                            NumberAnimation {
+                                target: titleText
+                                property: "x"
+                                to: -(titleText.scrollRange + Style.space(12))
+                                duration: titleText.scrollDuration
+                                easing.type: Easing.Linear
+                            }
+                        }
                     }
 
                     Text {
@@ -244,6 +339,56 @@ PopupWindow {
                 }
             }
 
+            // Progress bar (elapsed / total) — always visible in hover panel
+            Column {
+                width: parent.width
+                spacing: Style.space(3)
+
+                Rectangle {
+                    width: parent.width
+                    height: Style.space(4)
+                    radius: height / 2
+                    color: Qt.darker(Color.muted, 1.3)
+
+                    Rectangle {
+                        width: Math.max(0, Math.min(parent.width, parent.width * progressFraction))
+                        height: parent.height
+                        radius: parent.radius
+                        color: Color.accent
+                    }
+
+                    // Interpolated progress (position + timer)
+                    property real progressFraction: {
+                        if (!panel.activePlayer || !panel.activePlayer.positionSupported) return 0
+                        const total = panel.activePlayer.length || 0
+                        if (total <= 0) return 0
+                        return panel.trackedPosition / total
+                    }
+                }
+
+                Row {
+                    width: parent.width
+
+                    Text {
+                        text: panel.activePlayer && panel.activePlayer.positionSupported
+                            ? formatTime(panel.trackedPosition / 1e6) : "0:00"
+                        color: Qt.darker(Color.popups.text, 1.5)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                    }
+                    Item { width: parent.width - timeElapsed.implicitWidth - timeTotal.implicitWidth; height: 1 }
+                    Text {
+                        id: timeTotal
+                        text: panel.activePlayer && panel.activePlayer.lengthSupported
+                            ? formatTime((panel.activePlayer.length || 0) / 1e6) : "0:00"
+                        color: Qt.darker(Color.popups.text, 1.5)
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        anchors.right: parent.right
+                    }
+                }
+            }
+
             // Transport controls (matching the shell's media bar-widget)
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -260,8 +405,7 @@ PopupWindow {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: if (panel.activePlayer && panel.activePlayer.canGoPrevious) panel.activePlayer.togglePlayer()
-                        // Note: Mpris player has .Previous() / .Next() / .PlayPause()
+                        onClicked: if (panel.activePlayer && panel.activePlayer.canGoPrevious) panel.activePlayer.previous()
                     }
                 }
 
@@ -270,16 +414,13 @@ PopupWindow {
                     text: panel.isPlaying ? "󰏤" : "󰐊"
                     color: Color.popups.text
                     font.family: Style.font.family
-                    font.pixelSize: Math.round(Style.font.title * 1.3)
+                    font.pixelSize: Style.font.title
                     opacity: panel.activePlayer && (panel.activePlayer.canTogglePlaying || panel.activePlayer.canPlay || panel.activePlayer.canPause) ? 1.0 : 0.4
 
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: if (panel.activePlayer) {
-                            if (panel.isPlaying) panel.activePlayer.Pause()
-                            else panel.activePlayer.Play()
-                        }
+                        onClicked: if (panel.activePlayer) panel.activePlayer.togglePlaying()
                     }
                 }
 
@@ -294,10 +435,16 @@ PopupWindow {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: if (panel.activePlayer && panel.activePlayer.canGoNext) panel.activePlayer.Next()
+                        onClicked: if (panel.activePlayer && panel.activePlayer.canGoNext) panel.activePlayer.next()
                     }
                 }
             }
         }
+    }
+
+    LyricsPanel {
+        id: lyricsPanel
+        anchorWidget: panel.anchorWidget
+        barPosition: panel.barPosition
     }
 }
