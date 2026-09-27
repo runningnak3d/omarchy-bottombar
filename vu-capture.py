@@ -1,0 +1,1 @@
+../../omarchy/plugins/swango.vu/vu-capture.py
