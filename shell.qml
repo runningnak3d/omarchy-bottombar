@@ -25,6 +25,7 @@ PanelWindow {
         spacing: 16
 
         VuMeter {
+            instanceId: "left"
             channels: "L"
             length: 24
             pixelSize: 11
@@ -36,6 +37,8 @@ PanelWindow {
         }
 
         VuMeter {
+            instanceId: "right"
+            syncWithLeft: true
             channels: "R"
             invert: true
             length: 24
