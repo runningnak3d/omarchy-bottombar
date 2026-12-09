@@ -146,6 +146,10 @@ PanelWindow {
     // clock's middle-click command) and shell.updateEntryInline() (writing
     // a settings change back through the host — here into bottombar.json,
     // which hot-reloads the layout like shell.json does for the top bar).
+    // Plus the packaged click protocol: widgets register their clickable
+    // items (WidgetButton does this on bar change), and the bar hands a
+    // click-length release to the target under the point. Tooltips are
+    // no-ops here — this bar shows none (yet).
     readonly property var barApi: ({
         run: function(command) {
             Commons.Util.execDetached(command)
@@ -154,7 +158,20 @@ PanelWindow {
             updateEntryInline: function(moduleName, entry) {
                 layoutWriter.write(moduleName, entry)
             }
-        })
+        }),
+        clickTargets: [],
+        registerClickTarget: function(target) {
+            var list = bar.barApi.clickTargets
+            if (list.indexOf(target) === -1) list.push(target)
+        },
+        unregisterClickTarget: function(target) {
+            var list = bar.barApi.clickTargets
+            var i = list.indexOf(target)
+            if (i !== -1) list.splice(i, 1)
+        },
+        showTooltip: function() {},
+        hideTooltip: function() {},
+        foregroundAnimationEnabled: true
     })
 
     Process {

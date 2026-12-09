@@ -43,59 +43,142 @@ Item {
 
     onEntryChanged: Qt.callLater(inject)
 
-    // Topmost, above the loaded widget: in QML later siblings stack above
-    // earlier ones, so this area gets every press first. Alt+press = the
-    // bar's move gesture. A press WITHOUT Alt is rejected here
-    // (mouse.accepted = false) and falls through to the widget below,
-    // untouched: clicks, popups, tooltips and the cava panels behave
-    // exactly as before. Alt must be held when the press lands; the
-    // implicit grab then delivers every move to this area, even far
-    // outside the bar window. hoverEnabled stays off so the widget keeps
-    // its own hover (tooltips).
+    // The press surface, mirroring the packaged Bar.qml slot. This area
+    // takes every LEFT press (widgets never see raw left presses), gives
+    // press feedback through heldButtons, starts a drag once the pointer
+    // moves past a threshold, and on a click-length release forwards the
+    // click: to a registered click target first, or by letting the
+    // composed click fall through to the widget's own MouseArea - the same
+    // two paths the packaged bar's onClicked uses. Right and middle
+    // buttons pass beneath it untouched (acceptedButtons is left-only),
+    // and hoverEnabled stays off so widgets keep their own hover.
+    //
+    // (An earlier revision gated the drag on Alt — dead on arrival: a
+    // layer surface without keyboard focus never receives key events, so
+    // mouse.modifiers is always empty. The packaged gesture is
+    // threshold-only for exactly this reason.)
     MouseArea {
         id: dragArea
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton
+        propagateComposedEvents: true
         hoverEnabled: false
-        property bool dragActive: false
+
+        property bool dragging: false
+        property bool suppressClick: false
+        property var heldTarget: null
+        property real pressedX: 0
+        property real pressedY: 0
+        readonly property real dragThreshold: Commons.Style.space(4)
 
         onPressed: function(mouse) {
-            if (!(mouse.modifiers & Qt.AltModifier)) {
-                mouse.accepted = false
+            dragging = false
+            suppressClick = false
+            pressedX = mouse.x
+            pressedY = mouse.y
+            heldTarget = host.clickTargetAt(mouse.x, mouse.y)
+            if (heldTarget && "heldButtons" in heldTarget)
+                heldTarget.heldButtons = mouse.button
+        }
+
+        onPositionChanged: function(mouse) {
+            if (!(mouse.buttons & Qt.LeftButton)) return
+            var distance = Math.abs(mouse.x - pressedX) + Math.abs(mouse.y - pressedY)
+            if (distance >= dragThreshold && !dragging) {
+                dragging = true
+                unhold()
+                if (host.barRoot) host.barRoot.beginHostDrag(host, pressedX, pressedY)
+            }
+        }
+
+        onReleased: function(mouse) {
+            if (dragging) {
+                suppressClick = true
+                if (host.barRoot) host.barRoot.endHostDrag(host, mouse)
+            }
+            dragging = false
+            unhold()
+        }
+
+        onClicked: function(mouse) {
+            if (suppressClick) {
+                suppressClick = false
+                mouse.accepted = true
                 return
             }
-            dragActive = true
-            if (host.barRoot) host.barRoot.beginHostDrag(host, mouse.x, mouse.y)
+            // The packaged order: an explicit target first, then the
+            // click falls into the widget below.
+            if (!host.pressClickTarget(mouse.button, mouse.x, mouse.y))
+                mouse.accepted = false
         }
-        onPositionChanged: function(mouse) {
-            if (dragActive && host.barRoot) host.barRoot.moveHostDrag(host, mouse)
-        }
-        onReleased: function(mouse) {
-            if (dragActive && host.barRoot) host.barRoot.endHostDrag(host, mouse)
-            dragActive = false
-        }
+
         onCanceled: {
-            if (dragActive && host.barRoot) host.barRoot.cancelHostDrag(host)
-            dragActive = false
+            if (dragging) {
+                suppressClick = true
+                if (host.barRoot) host.barRoot.cancelHostDrag(host)
+            }
+            dragging = false
+            unhold()
         }
+
+        function unhold() {
+            if (heldTarget && "heldButtons" in heldTarget)
+                heldTarget.heldButtons = Qt.NoButton
+            heldTarget = null
+        }
+    }
+
+    // ---- the packaged click protocol ----
+    // Widgets register their clickable items on the bar (WidgetButton does
+    // this through bar.registerClickTarget); the bar hands a click-length
+    // release to the registered target under the point, matching the
+    // packaged hit test.
+    function clickTargetAt(x, y) {
+        var targets = (host.barApi && host.barApi.clickTargets) || []
+        for (var i = targets.length - 1; i >= 0; i--) {
+            var target = targets[i]
+            if (!target || target.visible === false || target.opacity === 0) continue
+            if (target.interactive === false || target.pressable === false) continue
+            if (target.concealed === true) continue
+            if (typeof target.triggerPress !== "function") continue
+            if (Commons.Util.itemContainsPoint(target, host, x, y)) return target
+        }
+        var item = host.loader.item
+        if (item && typeof item.triggerPress === "function") return item
+        return null
+    }
+
+    function pressClickTarget(button, x, y) {
+        var target = host.clickTargetAt(x, y)
+        if (!target) return false
+        target.triggerPress(button)
+        return true
     }
 
     function inject() {
         var target = loader.item
         if (!target || !host.entry) return
 
-        // The Omarchy widget contract (Bar.qml's injectProps).
-        if ("moduleName" in target) target.moduleName = host.moduleId
-        if ("settings" in target) target.settings = host.entry
-        if ("vertical" in target) target.vertical = false
-        if ("fixedEdge" in target) target.fixedEdge = "center"
-        if ("inTraySection" in target) target.inTraySection = false
-        if ("bar" in target) target.bar = host.barApi
+        // The Omarchy widget contract (Bar.qml's injectProps). A widget
+        // may declare any of these readonly (these hosts are always
+        // horizontal and center-anchored, so plugins written for this bar
+        // alone mark them readonly), and one readonly property must not
+        // cost the widget its bar reference or its settings — each
+        // assignment is guarded.
+        function set(key, value) {
+            try { target[key] = value } catch (e) {}
+        }
+        if ("moduleName" in target) set("moduleName", host.moduleId)
+        if ("settings" in target) set("settings", host.entry)
+        if ("bar" in target) set("bar", host.barApi)
+        if ("vertical" in target) set("vertical", false)
+        if ("fixedEdge" in target) set("fixedEdge", "center")
+        if ("inTraySection" in target) set("inTraySection", false)
 
         // Direct options: this bar's own widgets take plain properties.
         for (var key in host.entry) {
             if (key === "id") continue
-            if (key in target) target[key] = host.entry[key]
+            if (key in target) set(key, host.entry[key])
         }
     }
 }
