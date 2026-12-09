@@ -30,17 +30,33 @@ Item {
     implicitWidth: loader.item && loader.item.visible ? loader.item.implicitWidth : 0
     implicitHeight: loader.item ? loader.item.implicitHeight : 0
 
-    // Alt+drag = the bar's move gesture, mirroring the top bar's widget
-    // dragging. A press WITHOUT Alt is rejected here (mouse.accepted =
-    // false) so it falls through to the widget below, untouched: clicks,
-    // popups, tooltips and the cava panels behave exactly as before. Alt
-    // must be held when the press lands; the implicit grab then delivers
-    // every move to this area, even far outside the bar window.
+    Loader {
+        id: loader
+        anchors.verticalCenter: parent.verticalCenter
+        source: host.wrapperSource
+        onStatusChanged: {
+            if (status === Loader.Error)
+                console.warn("bottombar: failed to load widget " + host.moduleId)
+        }
+        onLoaded: Qt.callLater(host.inject)
+    }
+
+    onEntryChanged: Qt.callLater(inject)
+
+    // Topmost, above the loaded widget: in QML later siblings stack above
+    // earlier ones, so this area gets every press first. Alt+press = the
+    // bar's move gesture. A press WITHOUT Alt is rejected here
+    // (mouse.accepted = false) and falls through to the widget below,
+    // untouched: clicks, popups, tooltips and the cava panels behave
+    // exactly as before. Alt must be held when the press lands; the
+    // implicit grab then delivers every move to this area, even far
+    // outside the bar window. hoverEnabled stays off so the widget keeps
+    // its own hover (tooltips).
     MouseArea {
         id: dragArea
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton
-        cursorShape: dragActive ? Qt.ClosedHandCursor : Qt.ArrowCursor
+        hoverEnabled: false
         property bool dragActive: false
 
         onPressed: function(mouse) {
@@ -63,19 +79,6 @@ Item {
             dragActive = false
         }
     }
-
-    Loader {
-        id: loader
-        anchors.verticalCenter: parent.verticalCenter
-        source: host.wrapperSource
-        onStatusChanged: {
-            if (status === Loader.Error)
-                console.warn("bottombar: failed to load widget " + host.moduleId)
-        }
-        onLoaded: Qt.callLater(host.inject)
-    }
-
-    onEntryChanged: Qt.callLater(inject)
 
     function inject() {
         var target = loader.item
