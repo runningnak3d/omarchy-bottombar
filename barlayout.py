@@ -144,6 +144,9 @@ def wrapper_name(pid):
 
 
 def gen_wrapper(pid, manifest):
+    kinds = manifest.get("kinds") or []
+    if "bar-widget" not in kinds:
+        fail(pid + " is not a bar widget (kinds: " + ", ".join(kinds or ["none"]) + ")")
     entry = (manifest.get("entryPoints") or {}).get("barWidget")
     if not entry or not str(entry).endswith(".qml"):
         fail(pid + ": entryPoints.barWidget must name a .qml file")
@@ -297,29 +300,29 @@ def insert_entry(layout, entry, target):
 
 
 def take_entry(layout, pid, placement):
-    """Remove and return the addressed entry, or an error string."""
+    """Remove and return (entry, section, index), or (error, None, None)."""
     if placement["fromIndex"] is not None:
         section = placement["fromSection"] or placement["section"]
         if not section:
-            return "from-index requires from-section"
+            return "from-index requires from-section", None, None
         if section not in SECTIONS:
-            return "the bottom bar has no section " + section
+            return "the bottom bar has no section " + section, None, None
         entries = layout[section]
         index = placement["fromIndex"]
         if index >= len(entries) or entry_id(entries[index]) != pid:
-            return "no %s at %s[%d]" % (pid, section, index)
-        return entries.pop(index)
+            return "no %s at %s[%d]" % (pid, section, index), None, None
+        return entries.pop(index), section, index
     hits = find_entries(layout, pid, placement["instance"],
                         placement["fromSection"] or None)
     if not hits:
         return "could not find widget " + pid + \
-            (" instance " + placement["instance"] if placement["instance"] else "")
+            (" instance " + placement["instance"] if placement["instance"] else ""), None, None
     if placement["instance"] is None and placement["fromSection"] == "" \
             and len(hits) > 1:
         return pid + " is on the bar " + str(len(hits)) + \
-            " times; name one with --instance or --from-section"
+            " times; name one with --instance or --from-section", None, None
     s, i = hits[0]
-    return layout[s].pop(i)
+    return layout[s].pop(i), s, i
 
 
 # ------------------------------------------------------------------ commands
@@ -353,14 +356,14 @@ def cmd_move(pid, placement):
         move_to_bottom(pid, placement)
         return
     layout = load_layout()
-    entry = take_entry(layout, pid, placement)
-    if isinstance(entry, str):
-        fail(entry)
+    entry, source_section, source_index = take_entry(layout, pid, placement)
+    if entry is None:
+        fail(source_section)
     target = resolve_target(layout, pid, placement,
-                            (entry or {}).get("section", "centerEnd"),
-                            read_manifest(pid))
+                            source_section, read_manifest(pid))
     if "error" in target:
         # Put it back before failing, the way the shell's moveBarEntry does.
+        layout[source_section].insert(source_index, entry)
         save_layout(layout)
         fail(target["error"])
     insert_entry(layout, entry, target)
