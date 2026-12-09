@@ -235,13 +235,13 @@ PanelWindow {
     function screenPoint(host, x, y) {
         // Scene coords of the point in this window, then this window's
         // place on its screen (bottom-anchored strip).
-        var local = host.mapToItem(bar, x, y)
+        var local = host.mapToItem(null, x, y)
         var h = bar.screen ? bar.screen.height : 1080
         return { x: local.x, y: local.y + Math.max(0, h - bar.height) }
     }
 
     function beginHostDrag(host, x, y) {
-        var item = host.loader && host.loader.item
+        var item = host.widgetItem
         var w = host.implicitWidth, h = host.implicitHeight
         if (!item || w <= 0 || h <= 0) return
         var origin = screenPoint(host, 0, 0)
@@ -269,7 +269,7 @@ PanelWindow {
         var g = screenPoint(host, mouse.x, mouse.y)
         bar.dragX = g.x
         bar.dragY = g.y
-        var local = host.mapToItem(bar, mouse.x, mouse.y)
+        var local = host.mapToItem(null, mouse.x, mouse.y)
         var overBottom = local.y >= 0 && local.y <= bar.height
             && local.x >= 0 && local.x <= bar.width
         if (overBottom) {
@@ -376,7 +376,7 @@ PanelWindow {
             for (var i = 0; i < rep.count; i++) {
                 var item = rep.itemAt(i)
                 if (!item || !item.visible || item.width <= 0) continue
-                var p = item.mapToItem(bar, 0, 0)
+                var p = item.mapToItem(null, 0, 0)
                 var center = p.x + item.width / 2
                 var d = Math.abs(x - center)
                 if (!best || d < best.d)
@@ -421,12 +421,12 @@ PanelWindow {
         var x
         if (idx <= 0) {
             var first = rep.count > 0 ? rep.itemAt(0) : null
-            x = first ? first.mapToItem(bar, 0, 0).x - 8
-                : row.mapToItem(bar, 0, 0).x
+            x = first ? first.mapToItem(null, 0, 0).x - 8
+                : row.mapToItem(null, 0, 0).x
         } else {
             var prev = rep.itemAt(Math.min(idx, rep.count) - 1)
-            x = prev ? prev.mapToItem(bar, 0, 0).x + prev.width + 8
-                : row.mapToItem(bar, 0, 0).x
+            x = prev ? prev.mapToItem(null, 0, 0).x + prev.width + 8
+                : row.mapToItem(null, 0, 0).x
         }
         bar.dropCaretX = x
     }

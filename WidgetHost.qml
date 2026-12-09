@@ -27,6 +27,11 @@ Item {
     // Set by shell.qml: the bar surface shim (run, shell.updateEntryInline).
     property var barApi: null
 
+    // The loaded widget, as a real property: ids are component-scoped, so
+    // code outside this file (the bar's drag machinery) must reach the
+    // widget through a declared property, not through `loader`.
+    readonly property var widgetItem: loader ? loader.item : null
+
     implicitWidth: loader.item && loader.item.visible ? loader.item.implicitWidth : 0
     implicitHeight: loader.item ? loader.item.implicitHeight : 0
 
@@ -89,6 +94,9 @@ Item {
                 unhold()
                 if (host.barRoot) host.barRoot.beginHostDrag(host, pressedX, pressedY)
             }
+            // Every move during the drag updates the ghost, the caret and
+            // the landing zone - beginHostDrag only arms the drag.
+            if (dragging && host.barRoot) host.barRoot.moveHostDrag(host, mouse)
         }
 
         onReleased: function(mouse) {
@@ -143,7 +151,7 @@ Item {
             if (typeof target.triggerPress !== "function") continue
             if (Commons.Util.itemContainsPoint(target, host, x, y)) return target
         }
-        var item = host.loader.item
+        var item = host.widgetItem
         if (item && typeof item.triggerPress === "function") return item
         return null
     }
