@@ -41,6 +41,10 @@ def usage():
 
   put <id> [section] [placement]       Put a widget on the bottom bar,
                                        leaving one already there where it is
+  adopt <id> --entry-json <json> [placement]
+                                       Put a widget here with its options
+                                       carried over whole (drag-outs from the
+                                       top bar land through this)
   move <id> [section] [placement]      Move a widget within the bottom bar,
                                        or between bars with --to top|bottom
   remove <id> [--instance <iid>|--all]
@@ -347,6 +351,30 @@ def cmd_put(pid, placement):
     print(pid + " is on the bottom bar (" + target["section"] + ")")
 
 
+def cmd_adopt(pid, entry_json, placement):
+    """Put a widget here with its entry carried over whole — the options
+    it had on the bar it came from (cities, format, pinned, ...) survive."""
+    try:
+        entry = json.loads(entry_json)
+    except json.JSONDecodeError as e:
+        fail("entry is not valid JSON: " + str(e))
+    if not isinstance(entry, dict) or entry.get("id") != pid:
+        fail("entry json must be an object whose id is " + pid)
+    layout = load_layout()
+    if find_entries(layout, pid, entry.get("instanceId")):
+        print(pid + " is on the bottom bar already")
+        return
+    manifest = read_manifest(pid)
+    target = resolve_target(layout, pid, placement,
+                            default_section(manifest), manifest)
+    if "error" in target:
+        fail(target["error"])
+    gen_wrapper(pid, manifest)
+    insert_entry(layout, entry, target)
+    save_layout(layout)
+    print(pid + " adopted onto the bottom bar (" + target["section"] + ")")
+
+
 def cmd_move(pid, placement):
     to_bar = placement.get("to")
     if to_bar == "top":
@@ -531,11 +559,18 @@ def main():
         cmd_restart()
     elif command == "list":
         cmd_list("--all" in rest)
-    elif command in ("put", "move", "remove", "set", "get"):
+    elif command in ("put", "move", "remove", "set", "get", "adopt"):
         if not rest:
             fail(command + " requires a widget id")
         pid = rest.pop(0)
-        if command in ("put", "move"):
+        if command == "adopt":
+            if "--entry-json" not in rest:
+                fail("adopt requires --entry-json")
+            entry_json = rest[rest.index("--entry-json") + 1]
+            del rest[rest.index("--entry-json"):rest.index("--entry-json") + 2]
+            placement = parse_placement(rest)
+            cmd_adopt(pid, entry_json, placement)
+        elif command in ("put", "move"):
             allow_tray = command == "move" and "--to" in rest and "top" in rest
             placement = parse_placement(rest, allow_tray)
             (cmd_put if command == "put" else cmd_move)(pid, placement)
