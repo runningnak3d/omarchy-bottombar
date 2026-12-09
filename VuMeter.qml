@@ -1,1 +1,0 @@
-../../omarchy/plugins/swango.vu/VuMeter.qml

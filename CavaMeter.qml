@@ -1,1 +1,0 @@
-../../omarchy/plugins/swango.cava/CavaMeter.qml

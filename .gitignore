@@ -1,3 +1,2 @@
-# Synced copies of plugin files (managed by run.sh, not source of truth)
-CavaOptionsMenu.qml
-VuOptionsMenu.qml
+# Generated per-plugin wrappers (run.sh writes these from the layout)
+.widgets/
