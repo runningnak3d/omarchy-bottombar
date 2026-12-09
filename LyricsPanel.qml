@@ -4,7 +4,7 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.Mpris
-import qs.Commons
+import qs.Commons as Commons
 import "CavaOutlineBorder.qml" as OB
 
 // Lyrics panel — opens from a click on the cover art in NowPlayingPanel.
@@ -17,6 +17,7 @@ PopupWindow {
 
     property var anchorWidget: null
     property string barPosition: "bottom"
+    property real stackOffset: 0  // set by parent when stacking with other panels
     property int margin: 6
 
     // Lyrics service (shared instance from NowPlayingPanel)
@@ -29,11 +30,10 @@ PopupWindow {
     property real outlineAngle: 45
 
     visible: false
-    implicitWidth: Style.space(400)
-    implicitHeight: Style.space(480)
+    implicitWidth: Commons.Style.space(450)
+    implicitHeight: Commons.Style.space(480)
     color: "transparent"
 
-    property bool pointerEntered: false
 
     // Interpolated position (shared timer with NowPlayingPanel pattern)
     property real trackedPosition: 0
@@ -97,6 +97,29 @@ PopupWindow {
 
     readonly property int activeLine: snappedLine >= 0 ? snappedLine : rawActiveLine
 
+    // Word-level sync: estimate word timings for the active line
+    readonly property var wordTimings: {
+        if (!lyricsService || !lyricsService.synced) return []
+        if (activeLine < 0) return []
+        const lines = lyricsService.currentLines
+        if (activeLine >= lines.length) return []
+        // Find the next non-empty line's time for duration calculation
+        let nextTime = lines[activeLine].time + 5  // fallback 5s
+        for (let i = activeLine + 1; i < lines.length; i++) {
+            if (lines[i].text.trim().length > 0) {
+                nextTime = lines[i].time
+                break
+            }
+        }
+        return lyricsService.estimateWordTimings(lines[activeLine], nextTime)
+    }
+
+    // Active word index within the current line (-1 = before, N = past all)
+    readonly property int activeWord: {
+        if (!lyricsService || wordTimings.length === 0) return -1
+        return lyricsService.activeWordIndex(wordTimings, trackedPosition + syncOffset)
+    }
+
     // Karaoke mode: show only the current/next lyric, not the full list
     property bool karaokeMode: false
 
@@ -109,7 +132,6 @@ PopupWindow {
     function openPanel(player, service) {
         activePlayer = player
         lyricsService = service
-        leaveTimer.stop()
         visible = true
 
         if (player && player.positionSupported) {
@@ -129,16 +151,6 @@ PopupWindow {
     function closePanel(reason) {
         if (reason) console.log("LYRICSPANEL close:", reason)
         visible = false
-        leaveTimer.stop()
-        pointerEntered = false
-    }
-
-    // Dismissal: pointer must have entered, then left
-    Timer {
-        id: leaveTimer
-        interval: 600
-        repeat: false
-        onTriggered: panel.closePanel("leave")
     }
 
     // Position tracking
@@ -228,7 +240,8 @@ PopupWindow {
             const target = panel.anchorWidget
             const w = panel.implicitWidth
             const h = panel.implicitHeight
-            let localX = target.width / 2 - w / 2
+            // Lyrics: RIGHT edge at meter center, extends LEFT
+            let localX = target.width / 2 - w
             let localY = target.height + panel.margin
             if (panel.barPosition === "bottom") localY = -h - panel.margin
             else if (panel.barPosition === "left") { localX = target.width + panel.margin; localY = target.height / 2 - h / 2 }
@@ -268,8 +281,8 @@ PopupWindow {
 
     Rectangle {
         anchors.fill: parent
-        radius: Style.cornerRadius
-        color: Color.popups.background
+        radius: Commons.Style.cornerRadius
+        color: Commons.Color.popups.background
         border.width: 0
 
         CavaOutlineBorder {
@@ -278,39 +291,43 @@ PopupWindow {
             borderWidth: panel.outlineWidth
             colors: panel.outlineColors
             gradientAngle: panel.outlineAngle
-            radius: Style.cornerRadius
+            radius: Commons.Style.cornerRadius
         }
 
-        HoverHandler {
-            id: panelHover
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            onHoveredChanged: {
-                if (hovered) { panel.pointerEntered = true; leaveTimer.stop() }
-                else if (panel.pointerEntered && panel.visible) leaveTimer.restart()
-            }
-        }
-
-        Column {
+        // Main layout: anchored sections (header top, content middle, controls bottom)
+        Item {
             anchors.fill: parent
-            anchors.margins: Style.spacing.popupPadding + panel.outlineWidth
-            spacing: Style.space(10)
+            anchors.margins: Commons.Style.spacing.popupPadding + panel.outlineWidth
 
-            // Header: song title + status + mode toggle
-            Row {
+            // Header (pinned to top): title line + status/toggle line
+            Column {
+                id: headerSection
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                spacing: Commons.Style.space(4)
+            Item {
                 width: parent.width
-                spacing: Style.space(8)
+                height: titleText.implicitHeight
+                clip: true
 
                 Text {
+                    id: titleText
                     text: panel.activePlayer ? (panel.activePlayer.trackTitle || "Unknown") : "Unknown"
-                    color: Color.popups.text
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.subtitle
+                    color: Commons.Color.popups.text
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.subtitle
                     font.bold: true
                     elide: Text.ElideRight
-                    // Account for BOTH the status text and the toggle
-                    width: parent.width - statusText.implicitWidth - modeToggle.implicitWidth - Style.space(16)
+                    width: parent.width
                     textFormat: Text.PlainText
                 }
+            }
+
+            // Header line 2: status + mode toggle
+            Row {
+                width: parent.width
+                spacing: Commons.Style.space(8)
 
                 Text {
                     id: statusText
@@ -319,18 +336,19 @@ PopupWindow {
                            panel.lyricsService.notFound ? "no lyrics" :
                            panel.lyricsService.synced ? "synced" : "plain")
                         : ""
-                    color: Qt.darker(Color.popups.text, 1.6)
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
+                    color: Qt.darker(Commons.Color.popups.text, 1.6)
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.caption
                 }
 
-                // Mode toggle
+                Item { width: parent.width - statusText.implicitWidth - modeToggle.implicitWidth - closeBtn.implicitWidth - Commons.Style.space(24); height: 1 }
+
                 Text {
                     id: modeToggle
                     text: panel.karaokeMode ? "LYRICS" : "KARAOKE"
-                    color: panel.karaokeMode ? Color.accent : Qt.darker(Color.muted, 1.0)
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
+                    color: panel.karaokeMode ? Commons.Color.accent : Qt.darker(Commons.Color.muted, 1.0)
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.caption
                     font.bold: true
 
                     MouseArea {
@@ -342,13 +360,44 @@ PopupWindow {
                         }
                     }
                 }
+
+                // Close button (×) — z above handlers so clicks work
+                Text {
+                    id: closeBtn
+                    text: "×"
+                    color: closeHover.containsMouse ? Commons.Color.accent : Qt.darker(Commons.Color.muted, 1.0)
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.subtitle
+                    font.bold: true
+                    z: 200
+
+                    MouseArea {
+                        id: closeHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        z: 200
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: panel.closePanel("close-btn")
+                    }
+                }
             }
+            }
+
+            // Content area (fills between header and bottom controls)
+            Item {
+                id: contentArea
+                anchors.top: headerSection.bottom
+                anchors.bottom: bottomControls.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.topMargin: Commons.Style.space(8)
+                clip: true
 
             // Intro countdown: "First verse in X.Xs" before the first lyric
             Column {
                 width: parent.width
-                spacing: Style.space(4)
-                visible: panel.introRemaining > 0
+                spacing: Commons.Style.space(4)
+                visible: panel.karaokeMode && panel.introRemaining > 0
 
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -356,13 +405,13 @@ PopupWindow {
                         const lines = panel.lyricsService ? panel.lyricsService.currentLines : []
                         return lines.length > 0 ? lines[0].text : ""
                     }
-                    color: Qt.darker(Color.accent, 1.3)
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.body
+                    color: Qt.darker(Commons.Color.accent, 1.3)
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.body
                     font.italic: true
                     opacity: 0.7
                     elide: Text.ElideRight
-                    width: parent.width - Style.space(24)
+                    width: parent.width - Commons.Style.space(24)
                     horizontalAlignment: Text.AlignHCenter
                     textFormat: Text.PlainText
                 }
@@ -370,66 +419,97 @@ PopupWindow {
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: "♪ " + panel.introRemaining.toFixed(1) + "s"
-                    color: Color.accent
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.title
+                    color: Commons.Color.accent
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.title
                     font.bold: true
                     opacity: 0.8
                 }
 
                 Rectangle {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: Style.space(40)
-                    height: Style.space(2)
+                    width: Commons.Style.space(40)
+                    height: Commons.Style.space(2)
                     radius: height / 2
-                    color: Qt.darker(Color.accent, 1.5)
+                    color: Qt.darker(Commons.Color.accent, 1.5)
                     opacity: 0.4
                 }
             }
 
             // Content area: karaoke OR lyrics list, never both
             Item {
-                width: parent.width
-                height: parent.height - headerCol.implicitHeight - progressCol.implicitHeight - syncRow.implicitHeight - Style.space(30)
+                anchors.fill: parent
                 clip: true
 
                 // Karaoke mode: single large lyric, centered
                 Column {
                     visible: panel.karaokeMode && panel.lyricsService && panel.lyricsService.synced
                     anchors.fill: parent
-                    spacing: Style.space(12)
+                    spacing: Commons.Style.space(12)
 
                     // Vertical centering spacer
-                    Item { width: 1; height: Math.max(0, (parent.height - karaokeText.implicitHeight - karaokeHint.implicitHeight - Style.space(24)) / 2) }
+                    Item { width: 1; height: Math.max(0, (parent.height - karaokeFlow.implicitHeight - karaokeHint.implicitHeight - Commons.Style.space(24)) / 2) }
 
-                    Text {
-                        id: karaokeText
-                        text: {
-                            const lines = panel.lyricsService ? panel.lyricsService.currentLines : []
-                            if (panel.activeLine >= 0 && panel.activeLine < lines.length) {
-                                const t = lines[panel.activeLine].text
-                                if (t.trim().length > 0) return t
+                    // Karaoke text: word-by-word highlighting via Flow
+                    Flow {
+                        id: karaokeFlow
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: parent.width - Commons.Style.space(32)
+                        spacing: Commons.Style.space(4)
+
+                        Repeater {
+                            model: panel.wordTimings.length
+
+                            delegate: Text {
+                                text: panel.wordTimings[index] ? panel.wordTimings[index].word : ""
+                                color: index === panel.activeWord
+                                    ? Commons.Color.accent
+                                    : (index < panel.activeWord
+                                        ? Commons.Color.popups.text
+                                        : Qt.darker(Commons.Color.popups.text, 1.5))
+                                font.family: Commons.Style.font.family
+                                font.pixelSize: Math.round(Commons.Style.space(16))
+                                font.bold: index === panel.activeWord
+                                opacity: index === panel.activeWord ? 1.0 :
+                                         (index < panel.activeWord ? 0.8 : 0.5)
+
+                                Behavior on color { ColorAnimation { duration: 100 } }
+                                Behavior on opacity { NumberAnimation { duration: 100 } }
+                                Behavior on font.bold { NumberAnimation { duration: 100 } }
+                                Behavior on font.pixelSize { NumberAnimation { duration: 100 } }
                             }
-                            if (panel.gapNextText !== "") return panel.gapNextText
-                            return lines.length > 0 ? lines[0].text : ""
                         }
-                        color: Color.accent
-                        font.family: Style.font.family
-                        font.pixelSize: Math.round(Style.space(16))
-                        font.bold: true
-                        wrapMode: Text.WordWrap
-                        width: parent.width - Style.space(32)
-                        horizontalAlignment: Text.AlignHCenter
-                        textFormat: Text.PlainText
+
+                        // Fallback for gap/next-lyric when no words are active
+                        Text {
+                            visible: panel.wordTimings.length === 0
+                            text: {
+                                const lines = panel.lyricsService ? panel.lyricsService.currentLines : []
+                                if (panel.activeLine >= 0 && panel.activeLine < lines.length) {
+                                    const t = lines[panel.activeLine].text
+                                    if (t.trim().length > 0) return t
+                                }
+                                if (panel.gapNextText !== "") return panel.gapNextText
+                                return lines.length > 0 ? lines[0].text : ""
+                            }
+                            color: Commons.Color.accent
+                            font.family: Commons.Style.font.family
+                            font.pixelSize: Math.round(Commons.Style.space(16))
+                            font.bold: true
+                            wrapMode: Text.WordWrap
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            textFormat: Text.PlainText
+                        }
                     }
 
                     Text {
                         id: karaokeHint
-                        visible: panel.gapRemaining > 0
+                        visible: panel.karaokeMode && panel.gapRemaining > 0
                         text: "in " + panel.gapRemaining.toFixed(1) + "s"
-                        color: Qt.darker(Color.popups.text, 1.5)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
+                        color: Qt.darker(Commons.Color.popups.text, 1.5)
+                        font.family: Commons.Style.font.family
+                        font.pixelSize: Commons.Style.font.caption
                         anchors.horizontalCenter: parent.horizontalCenter
                     }
                 }
@@ -452,20 +532,20 @@ PopupWindow {
                     delegate: Rectangle {
                         width: lyricsView.width
                         height: modelData.text.trim().length === 0 && index === panel.activeLine
-                            ? countdownRow.implicitHeight + Style.space(8)
-                            : lyricText.implicitHeight + Style.space(6)
+                            ? countdownRow.implicitHeight + Commons.Style.space(8)
+                            : lyricText.implicitHeight + Commons.Style.space(6)
                         color: mouseArea.containsMouse
-                            ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.06)
+                            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.06)
                             : "transparent"
-                        radius: Style.cornerRadius > 0 ? Style.space(4) : 0
+                        radius: Commons.Style.cornerRadius > 0 ? Commons.Style.space(4) : 0
 
                         // Countdown for instrumental gaps (empty LRC lines)
                         // Shows "♪ [next lyric] — X.Xs" when active
                         Column {
                             id: countdownRow
-                            visible: modelData.text.trim().length === 0 && index === panel.activeLine
+                            visible: panel.karaokeMode && modelData.text.trim().length === 0 && index === panel.activeLine
                             anchors.centerIn: parent
-                            spacing: Style.space(2)
+                            spacing: Commons.Style.space(2)
 
                             // Next lyric text (dimmed preview)
                             Text {
@@ -477,13 +557,13 @@ PopupWindow {
                                     }
                                     return ""
                                 }
-                                color: Qt.darker(Color.accent, 1.3)
-                                font.family: Style.font.family
-                                font.pixelSize: Style.font.body
+                                color: Qt.darker(Commons.Color.accent, 1.3)
+                                font.family: Commons.Style.font.family
+                                font.pixelSize: Commons.Style.font.body
                                 font.italic: true
                                 opacity: 0.7
                                 elide: Text.ElideRight
-                                width: lyricsView.width - Style.space(24)
+                                width: lyricsView.width - Commons.Style.space(24)
                                 horizontalAlignment: Text.AlignHCenter
                                 textFormat: Text.PlainText
                                 visible: text !== ""
@@ -505,33 +585,34 @@ PopupWindow {
                                     }
                                     return "♪"
                                 }
-                                color: Color.accent
-                                font.family: Style.font.family
-                                font.pixelSize: Style.font.subtitle
+                                color: Commons.Color.accent
+                                font.family: Commons.Style.font.family
+                                font.pixelSize: Commons.Style.font.subtitle
                                 font.bold: true
                                 opacity: 0.8
                             }
                         }
 
-                        // Normal lyric line
+                        // Normal lyric line — pure LRC: whole line highlights
+                        // at the timestamp. Word-level sync is karaoke-only.
                         Text {
                             id: lyricText
                             visible: modelData.text.trim().length > 0
                             text: modelData.text
                             color: index === panel.activeLine
-                                ? Color.accent
+                                ? Commons.Color.accent
                                 : (index < panel.activeLine
-                                    ? Qt.darker(Color.popups.text, 1.8)
-                                    : Color.popups.text)
-                            font.family: Style.font.family
+                                    ? Qt.darker(Commons.Color.popups.text, 1.8)
+                                    : Commons.Color.popups.text)
+                            font.family: Commons.Style.font.family
                             font.pixelSize: index === panel.activeLine
-                                ? Style.font.subtitle : Style.font.body
+                                ? Commons.Style.font.subtitle : Commons.Style.font.body
                             font.bold: index === panel.activeLine
                             opacity: index === panel.activeLine ? 1.0 :
                                      (index < panel.activeLine ? 0.4 : 0.7)
                             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                            width: parent.width - Style.space(8)
-                            x: Style.space(4)
+                            width: parent.width - Commons.Style.space(8)
+                            x: Commons.Style.space(4)
 
                             Behavior on color { ColorAnimation { duration: 200 } }
                             Behavior on opacity { NumberAnimation { duration: 200 } }
@@ -572,9 +653,9 @@ PopupWindow {
 
                     Text {
                         text: panel.lyricsService ? panel.lyricsService.plainText : ""
-                        color: Color.popups.text
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.body
+                        color: Commons.Color.popups.text
+                        font.family: Commons.Style.font.family
+                        font.pixelSize: Commons.Style.font.body
                         wrapMode: Text.Wrap
                         width: lyricsView.width
                         opacity: 0.8
@@ -585,7 +666,7 @@ PopupWindow {
                 // Loading / not found
                 Column {
                     anchors.centerIn: parent
-                    spacing: Style.space(6)
+                    spacing: Commons.Style.space(6)
                     visible: !panel.karaokeMode && panel.lyricsService &&
                         (panel.lyricsService.loading || panel.lyricsService.notFound ||
                          (!panel.lyricsService.synced && panel.lyricsService.plainText.length === 0))
@@ -596,18 +677,18 @@ PopupWindow {
                             ? "Fetching lyrics…" :
                            panel.lyricsService && panel.lyricsService.notFound
                             ? "No lyrics found" : "No lyrics available"
-                        color: Qt.darker(Color.popups.text, 1.5)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.body
+                        color: Qt.darker(Commons.Color.popups.text, 1.5)
+                        font.family: Commons.Style.font.family
+                        font.pixelSize: Commons.Style.font.body
                     }
 
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
                         visible: panel.lyricsService && panel.lyricsService.notFound
                         text: "lrclib.net"
-                        color: Qt.darker(Color.muted, 1.2)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
+                        color: Qt.darker(Commons.Color.muted, 1.2)
+                        font.family: Commons.Style.font.family
+                        font.pixelSize: Commons.Style.font.caption
                     }
                 }
             }
@@ -615,23 +696,23 @@ PopupWindow {
             // Gap countdown: "next verse" indicator during instrumental breaks
             Column {
                 width: parent.width
-                spacing: Style.space(4)
-                visible: panel.gapRemaining > 0 && panel.introRemaining <= 0
+                spacing: Commons.Style.space(4)
+                visible: panel.karaokeMode && panel.gapRemaining > 0 && panel.introRemaining <= 0
 
                 // Beat dots: 4 pulsing circles cycling at ~120 BPM
                 Row {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    spacing: Style.space(6)
+                    spacing: Commons.Style.space(6)
 
                     Repeater {
                         model: 4
                         delegate: Rectangle {
-                            width: Style.space(6)
+                            width: Commons.Style.space(6)
                             height: width
                             radius: width / 2
                             color: index === panel.beatIndex
-                                ? Color.accent
-                                : Qt.darker(Color.muted, 1.3)
+                                ? Commons.Color.accent
+                                : Qt.darker(Commons.Color.muted, 1.3)
                             opacity: index === panel.beatIndex ? 1.0 : 0.3
 
                             Behavior on color { ColorAnimation { duration: 100 } }
@@ -644,13 +725,13 @@ PopupWindow {
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: panel.gapNextText
-                    color: Qt.darker(Color.accent, 1.3)
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.body
+                    color: Qt.darker(Commons.Color.accent, 1.3)
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.body
                     font.italic: true
                     opacity: 0.7
                     elide: Text.ElideRight
-                    width: parent.width - Style.space(24)
+                    width: parent.width - Commons.Style.space(24)
                     horizontalAlignment: Text.AlignHCenter
                     textFormat: Text.PlainText
                     visible: panel.gapNextText !== ""
@@ -660,37 +741,47 @@ PopupWindow {
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: "♪ " + panel.gapRemaining.toFixed(1) + "s"
-                    color: Color.accent
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.subtitle
+                    color: Commons.Color.accent
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.subtitle
                     font.bold: true
                     opacity: 0.8
                 }
             }
 
+            }
+            // Bottom controls (pinned to bottom): sync + progress bar
+            Column {
+                id: bottomControls
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottomMargin: Commons.Style.space(4)
+                spacing: Commons.Style.space(6)
+
             // Sync offset: nudge lyric timing with +/- (0.5s per click)
             Row {
                 id: syncRow
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: Style.space(6)
+                spacing: Commons.Style.space(6)
                 visible: panel.lyricsService && panel.lyricsService.synced
 
                 Text {
                     text: "sync"
-                    color: Qt.darker(Color.popups.text, 1.6)
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
+                    color: Qt.darker(Commons.Color.popups.text, 1.6)
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.caption
                     anchors.baseline: syncMinus.baseline
                 }
 
                 Text {
                     id: syncMinus
                     text: "−"
-                    color: Color.popups.text
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.subtitle
+                    color: Commons.Color.popups.text
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.subtitle
                     font.bold: true
-                    topPadding: Style.space(2)
+                    topPadding: Commons.Style.space(2)
 
                     MouseArea {
                         anchors.fill: parent
@@ -701,20 +792,20 @@ PopupWindow {
 
                 Text {
                     text: (panel.syncOffset >= 0 ? "+" : "") + panel.syncOffset.toFixed(1) + "s"
-                    color: panel.syncOffset === 0 ? Qt.darker(Color.popups.text, 1.6) : Color.popups.text
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
+                    color: panel.syncOffset === 0 ? Qt.darker(Commons.Color.popups.text, 1.6) : Commons.Color.popups.text
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.caption
                     anchors.baseline: syncMinus.baseline
                 }
 
                 Text {
                     id: syncPlus
                     text: "+"
-                    color: Color.popups.text
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.subtitle
+                    color: Commons.Color.popups.text
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.subtitle
                     font.bold: true
-                    topPadding: Style.space(2)
+                    topPadding: Commons.Style.space(2)
 
                     MouseArea {
                         anchors.fill: parent
@@ -722,20 +813,22 @@ PopupWindow {
                         onClicked: panel.syncOffset += 0.5
                     }
                 }
+            }
 
-                Text {
-                    text: "reset"
-                    color: Qt.darker(Color.muted, 1.2)
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
-                    anchors.baseline: syncMinus.baseline
-                    visible: panel.syncOffset !== 0
+            // Reset on its own line below +/- (no accidental clicks)
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "reset"
+                color: Qt.darker(Commons.Color.muted, 1.2)
+                font.family: Commons.Style.font.family
+                font.pixelSize: Commons.Style.font.caption
+                visible: panel.syncOffset !== 0
+                topPadding: Commons.Style.space(2)
 
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: panel.syncOffset = 0
-                    }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: panel.syncOffset = 0
                 }
             }
 
@@ -745,13 +838,13 @@ PopupWindow {
                 id: progressCol
                 visible: panel.activePlayer && (panel.activePlayer.length || 0) > 0
                 width: parent.width
-                spacing: Style.space(3)
+                spacing: Commons.Style.space(3)
 
                 Rectangle {
                     width: parent.width
-                    height: Style.space(4)
+                    height: Commons.Style.space(4)
                     radius: height / 2
-                    color: Qt.darker(Color.muted, 1.3)
+                    color: Qt.darker(Commons.Color.muted, 1.3)
 
                     Rectangle {
                         readonly property real frac: {
@@ -763,7 +856,7 @@ PopupWindow {
                         width: parent.width * frac
                         height: parent.height
                         radius: parent.radius
-                        color: Color.accent
+                        color: Commons.Color.accent
                     }
                 }
 
@@ -773,28 +866,29 @@ PopupWindow {
                     Text {
                         id: elapsedLabel
                         text: (panel.lyricsService && panel.lyricsService.formatTime) ? panel.lyricsService.formatTime(panel.trackedPosition) : "0:00"
-                        color: Qt.darker(Color.popups.text, 1.5)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
+                        color: Qt.darker(Commons.Color.popups.text, 1.5)
+                        font.family: Commons.Style.font.family
+                        font.pixelSize: Commons.Style.font.caption
                         anchors.left: parent.left
                     }
                     Text {
                         text: (panel.lyricsService && panel.lyricsService.formatTime && panel.activePlayer) ? panel.lyricsService.formatTime(panel.activePlayer.length || 0) : "0:00"
-                        color: Qt.darker(Color.popups.text, 1.5)
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
+                        color: Qt.darker(Commons.Color.popups.text, 1.5)
+                        font.family: Commons.Style.font.family
+                        font.pixelSize: Commons.Style.font.caption
                         anchors.right: parent.right
                     }
                 }
             }
         }
 
+            }
         // Header column reference for height calc
         Column {
             id: headerCol
             visible: false
-            Text { font.pixelSize: Style.font.subtitle; text: "X" }
-            Text { font.pixelSize: Style.font.caption; text: "X" }
+            Text { font.pixelSize: Commons.Style.font.subtitle; text: "X" }
+            Text { font.pixelSize: Commons.Style.font.caption; text: "X" }
         }
     }
 }

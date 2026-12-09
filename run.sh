@@ -10,4 +10,6 @@ cp -f "$HOME/.config/omarchy/plugins/swango.cava/CavaOutlineBorder.qml" CavaOutl
 cp -f "$HOME/.config/omarchy/plugins/swango.cava/NowPlayingPanel.qml" NowPlayingPanel.qml
 cp -f "$HOME/.config/omarchy/plugins/swango.cava/LyricsService.qml" LyricsService.qml
 cp -f "$HOME/.config/omarchy/plugins/swango.cava/LyricsPanel.qml" LyricsPanel.qml
+cp -f "$HOME/.config/omarchy/plugins/swango.cava/ScopePanel.qml" ScopePanel.qml
+cp -f "$HOME/.config/omarchy/plugins/swango.cava/scope-capture.py" scope-capture.py
 exec qs -c bottombar

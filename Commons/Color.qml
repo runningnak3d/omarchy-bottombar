@@ -23,6 +23,22 @@ QtObject {
     property color barBackground: "#0B0C16"
     property real barBackgroundAlpha: 1.0
 
+    // The bar background look from shell.json's bar.background — same modes
+    // and legacy mapping as the Omarchy bar (opaque | glassy | none) — so the
+    // bottom bar tracks `omarchy bar background` live.
+    property string barLook: "opaque"
+
+    // The window fill for the current look: opaque uses the theme [bar]
+    // surface as shipped, glassy caps its alpha at 0.35 for the blur behind
+    // (see bottombar-glassy.lua), and none paints nothing at all.
+    readonly property color barWindowColor:
+        barLook === "none" ? Qt.rgba(0, 0, 0, 0)
+        : barLook === "glassy"
+          ? Qt.rgba(barBackground.r, barBackground.g, barBackground.b,
+                    Math.min(barBackgroundAlpha, 0.35))
+        : Qt.rgba(barBackground.r, barBackground.g, barBackground.b,
+                  barBackgroundAlpha)
+
     // [popups] surface values (composed like the shell's Color singleton)
     property color popupsBackground: "#101315"
     property real popupsBackgroundAlpha: 1.0
@@ -120,6 +136,30 @@ QtObject {
         barSizeHorizontal = 26;
     }
 
+    // Re-read the theme TOMLs from disk. omarchy-theme-set replaces the whole
+    // theme directory with an atomic rename, so the FileView watchers (bound
+    // to the old inodes) never fire. Two paths call this: the theme-set hook
+    // through the bottombar IPC target, and generationWatcher below as a
+    // fallback for switches whose hooks never ran.
+    function reloadTheme() {
+        console.log("bottombar: theme reload (generation " + themeGeneration.trim() + ")");
+        colorsWatcher.reload();
+        shellWatcher.reload();
+    }
+
+    // omarchy-theme-set rewrites theme.generation in place (same inode) right
+    // after the atomic theme dir swap, so this watcher fires on every switch
+    // even when the hooks are killed mid-set. It lives outside the swapped
+    // directory, which is why it survives the rename.
+    property string themeGeneration: ""
+    property FileView generationWatcher: FileView {
+        path: Quickshell.env("HOME") + "/.local/state/omarchy/current/theme.generation"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: { root.themeGeneration = text(); root.reloadTheme(); }
+        Component.onCompleted: reload()
+    }
+
     property FileView shellWatcher: FileView {
         path: root.themeDir + "/shell.toml"
         watchChanges: true
@@ -135,6 +175,29 @@ QtObject {
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { root.userShellToml = text(); root.recomputeShell(); }
+        Component.onCompleted: reload()
+    }
+
+    // The bar look lives in shell.json (written by `omarchy bar background`),
+    // which hot-reloads — the file is rewritten in place, so a plain watch
+    // works. bar.background wins; the legacy transparent flag maps the way
+    // the Omarchy bar maps it (transparent === false -> opaque, else none).
+    function applyShellJson(text) {
+        try {
+            const config = JSON.parse(text)
+            const barSection = config && config.bar ? config.bar : {}
+            barLook = barSection.background
+                || (barSection.transparent === false ? "opaque" : "none")
+        } catch (e) {
+            // keep the current look on a malformed file
+        }
+    }
+
+    property FileView shellJsonWatcher: FileView {
+        path: Quickshell.env("HOME") + "/.config/omarchy/shell.json"
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: root.applyShellJson(text())
         Component.onCompleted: reload()
     }
 }

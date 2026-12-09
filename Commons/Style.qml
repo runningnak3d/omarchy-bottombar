@@ -2,7 +2,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import qs.Commons
+import qs.Commons as Commons
 
 // Compatibility bridge: the Style API surface the Omarchy shell provides
 // (qs.Commons), approximated from the same sources for the standalone
@@ -12,7 +12,7 @@ import qs.Commons
 QtObject {
     id: root
 
-    readonly property real fontScale: Math.max(1 / 12, Color.fontBaseSize / 12)
+    readonly property real fontScale: Math.max(1 / 12, Commons.Color.fontBaseSize / 12)
 
     function fontPx(mult) {
         return Math.max(1, Math.round(mult * 12 * fontScale))
