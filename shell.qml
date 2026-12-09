@@ -171,7 +171,18 @@ PanelWindow {
         },
         showTooltip: function() {},
         hideTooltip: function() {},
-        foregroundAnimationEnabled: true
+        foregroundAnimationEnabled: true,
+        // The bar surface contract packaged widgets bind to
+        // (WidgetButton: foreground: bar ? bar.barForeground : ...).
+        // Snapshot values, not live bindings - a theme swap updates
+        // widgets that bind Commons.Color directly (the IPC refresh
+        // re-reads those); these need the bar restarted.
+        barForeground: Commons.Color.bar.text,
+        foreground: Commons.Color.bar.text,
+        urgent: Commons.Color.urgent,
+        background: Commons.Color.bar.background,
+        position: "bottom",
+        fontFamily: Commons.Style.font.family
     })
 
     Process {
